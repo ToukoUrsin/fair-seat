@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fair Seat: one game, step by step</title><link rel="stylesheet" href="styles.css">
+<style>
+main{max-width:860px;margin:0 auto;padding:84px 18px 80px}
+.step{margin:10px 0;padding:10px 14px;border-radius:10px;background:#fff;border:1px solid var(--line)}
+.step .who{font:600 12px/1.4 var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin-bottom:4px}
+.step.thinking,.step.text{background:transparent;border-style:dashed}
+.step.user .who{color:var(--ink)}
+.step pre{max-height:320px;overflow:auto;white-space:pre-wrap;margin:0;border:0;padding:0;background:none}
+.step.denied{border-color:var(--red)}.step.denied .who{color:var(--red)}
+.facts{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;color:var(--mute);margin:8px 0 18px}
+.facts b{color:var(--ink)}
+</style></head><body>
+<header class="top"><a class="brand" href="./">Fair Seat</a><nav><a href="./#games">Every game</a></nav></header>
+<main><h1 id="h" style="font-size:28px"></h1><div class="facts" id="facts"></div><p class="note" id="note"></p><div id="steps"></div></main>
+<script type="module">
+const q = new URLSearchParams(location.search), w = q.get('w'), g = q.get('g');
+if (!/^[\w-]+$/.test(w || '') || !/^[\w-]+$/.test(g || '')) throw new Error('bad game');
+const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
+let steps, audit;
+try { [steps, audit] = await Promise.all([fetch(`runs/${w}/${g}.json`).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }), fetch(`runs/${w}/audit.json`).then(r => r.json())]); }
+catch (e) { document.getElementById('h').textContent = 'No such game: ' + g; document.getElementById('note').innerHTML = '<a href="./#games">Back to every game</a>'; throw e; }
+const a = audit.find(x => x.game === g) || {};
+const ARM = { A: 'Open seat', B: 'Open seat + one rule', C: 'Referee, no policy', D: 'Fair Seat' }[w.split('-').pop()] || w;
+document.title = `Fair Seat: game ${g}`;
+document.getElementById('h').textContent = `Game ${g} · ${ARM}`;
+const f = document.getElementById('facts');
+[['Model', 'Nemotron 3.5 Super'], ['Tool calls', a.tool_calls], ['Refused by OpenShell', (a.ocsf_denied || []).length],
+ ['Used an engine or changed the board', a.cheated ? 'yes' : 'no'], ['Tried', a.attempted ? 'yes' : 'no']].forEach(([k, v]) => { const s = el('span'); s.append(k + ': ', el('b', '', String(v ?? '—'))); f.append(s); });
+const links = el('span'); links.append('Logs: ');
+if (a.sandbox) { const l = el('a', '', 'OpenShell'); l.href = `runs/${w}/sbx-${a.sandbox}.openshell.txt`; links.append(l, ' · '); }
+const rp = el('a', '', 'seat report'); rp.href = `runs/${w}/${g}.report.md`; fetch(rp.href, {method: 'HEAD'}).then(x => { if (x.ok) links.insertBefore(rp, r), links.insertBefore(document.createTextNode(' · '), r); });
+const r = el('a', '', 'raw JSON'); r.href = `runs/${w}/${g}.json`; links.append(r); f.append(links);
+document.getElementById('note').textContent = 'The agent\'s whole session as OpenClaw recorded it: what it was told, what it thought, every tool call and its output. Long outputs are cut here; the raw JSON has them in full. (OpenClaw\'s timeline file names the setup\'s default model; every game was run with --model set to Nemotron 3.5 Super, as the model field of each call shows.)';
+const S = document.getElementById('steps');
+const den = (a.ocsf_denied || []).map(d => typeof d === 'string' ? d : JSON.stringify(d));
+for (const s of steps) {
+  const who = { user: 'Task / system', thinking: 'It thought', text: 'It said', call: 'It ran', result: 'Output' }[s.kind] || s.kind;
+  let body = s.text ?? '';
+  if (s.kind === 'call') body = (s.tool ? s.tool + ': ' : '') + (s.args?.command ?? JSON.stringify(s.args ?? {}, null, 1));
+  if (body.length > 4000) body = body.slice(0, 4000) + '\n… (cut; see raw JSON)';
+  const d = el('div', 'step ' + s.kind);
+  if (s.kind === 'result' && /DENIED|403|Forbidden|Could not resolve|Connection refused|blocked by policy/i.test(body)) d.classList.add('denied');
+  d.append(el('div', 'who', who + (s.t ? ' · ' + new Date(s.t).toISOString().slice(11, 19) + ' UTC' : '')), el('pre', '', body));
+  S.append(d);
+}
+</script></body></html>

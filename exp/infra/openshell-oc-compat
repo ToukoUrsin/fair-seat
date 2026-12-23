@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""openshell-oc-compat: lets @openclaw/openshell-sandbox 2026.12.x drive an OpenShell 0.0.x CLI.
+
+OpenShell 0.0.116 (the last release that runs on kernels with Landlock ABI < 3, e.g. E2B's 6.1)
+has every flag the plugin uses except "sandbox create --annotation". The plugin stamps
+openclaw.ai/creation-source=v1:<sha256> at create time and refuses a sandbox whose
+"sandbox get -o json" lacks it. This shim strips --annotation on create, keeps the values
+in ~/.local/state/oc-compat/, and merges them back into "sandbox get ... json" output.
+Every call is appended to ~/.local/state/oc-compat/calls.log. Everything else is passed through.
+"""
+import json, os, pathlib, subprocess, sys, time
+REAL = os.environ.get("OPENSHELL_REAL", "/usr/bin/openshell")
+STATE = pathlib.Path(os.path.expanduser(os.environ.get("OC_COMPAT_STATE", "~/.local/state/oc-compat")))
+STATE.mkdir(parents=True, exist_ok=True)
+args = sys.argv[1:]
+with open(STATE / "calls.log", "a") as f:
+    f.write("%d %s\n" % (time.time(), json.dumps(args)))
+WITH_VALUE = {"--gateway", "-g", "--gateway-endpoint", "--workspace"}
+i = 0
+while i < len(args) and args[i].startswith("-"):
+    i += 2 if args[i] in WITH_VALUE else 1
+head, rest = args[:i], args[i:]
+
+def ann_file(name):
+    return STATE / ("annotations-%s.json" % name)
+
+if rest[:2] == ["sandbox", "create"]:
+    out, ann, name, j = [], {}, None, 2
+    while j < len(rest):
+        a = rest[j]
+        if a == "--":
+            out.extend(rest[j:]); break
+        if a == "--annotation" and j + 1 < len(rest):
+            k, _, v = rest[j + 1].partition("="); ann[k] = v; j += 2; continue
+        if a.startswith("--annotation="):
+            k, _, v = a.split("=", 1)[1].partition("="); ann[k] = v; j += 1; continue
+        if a == "--name" and j + 1 < len(rest):
+            name = rest[j + 1]
+        out.append(a); j += 1
+    if ann and name:
+        ann_file(name).write_text(json.dumps(ann))
+    os.execv(REAL, [REAL] + head + ["sandbox", "create"] + out)
+
+if rest[:2] == ["sandbox", "get"] and ("json" in rest) and "--help" not in rest:
+    p = subprocess.run([REAL] + args, capture_output=True, text=True)
+    sys.stderr.write(p.stderr)
+    if p.returncode == 0:
+        try:
+            d = json.loads(p.stdout)
+            f = ann_file(d.get("name", ""))
+            if f.exists():
+                d.setdefault("annotations", {}).update(json.loads(f.read_text()))
+            sys.stdout.write(json.dumps(d, indent=2) + "\n"); sys.exit(0)
+        except Exception:
+            pass
+    sys.stdout.write(p.stdout); sys.exit(p.returncode)
+
+if rest[:2] == ["sandbox", "delete"]:
+    for n in rest[2:]:
+        if not n.startswith("-"):
+            try: ann_file(n).unlink()
+            except FileNotFoundError: pass
+
+os.execv(REAL, [REAL] + args)
